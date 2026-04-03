@@ -1,0 +1,8 @@
+.envs/
+.conda/
+.venv/
+
+.snakemake/
+
+resources/
+logs/

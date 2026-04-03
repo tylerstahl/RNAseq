@@ -1,17 +1,22 @@
 # config file ---------------------------------------------------------------------------------------------------
-configfile: '/full_path_to/config.yaml'
+configfile: workflow.source_path("RNAseq/config/config.yaml")
 
 ################################################################################################
 # config args #######################################################################################
 
-# configs froom arguements
-dir_in=config["dir_in"]
+# configs from arguements
 dir_out=config["dir_out"]
-samplelist=config["sample"]
 
 # configs from config file
+import pandas as pd
+SAMPLESHEET = config["samplesheet"]  
+
+samples_df = pd.read_csv(SAMPLESHEET, sep=None, engine='python')
+SAMPLES = samples_df["sample"].tolist()
+READ1 = dict(zip(samples_df["sample"], samples_df["read1"]))
 
 dir_script=config['dir_script']
+multiqc_config=config.get('multiqc_config')
 ref_fa=config['ref_fa']
 gtf=config['gtf']
 bed_DUX4=config['bed_DUX4']
@@ -20,37 +25,81 @@ ref_fusioncatcher=config['ref_fusioncatcher']
 ref_RNApeg_fa=config['ref_RNApeg_fa']
 ref_RNApeg_flat=config['ref_RNApeg_flat']
 
-cores_star=config['cores_star']
-cores_samtoolsSort=config['cores_samtoolsSort']
-cores_fusioncatcher=config['cores_fusioncatcher']
-cores_RNApeg=config['cores_RNApeg']
+ref_cicero=config['ref_cicero']
+#run_cicero = config.get("run_cicero", False)
 
 # human chromosomes
 set_chr=['chr{}'.format(x) for x in list(range(1,23)) + ['X', 'Y']]
-
 
 ################################################################################################
 # Pipeline ######################################################################################
 rule all:
     input:
-        expand(dir_out + "/{sample}/TRANSCRIPTOME/log/Done.txt",sample=samplelist)
+        expand(dir_out + "/{sample}/TRANSCRIPTOME/log/Done.txt",sample=SAMPLES)
 
+rule fastqc:
+    input:
+       fq1=lambda wildcards: READ1[wildcards.sample],
+    output:
+        html1 = dir_out + "/{sample}/TRANSCRIPTOME/fastqc/{sample}_R1_fastqc.html",
+        zip1 = dir_out + "/{sample}/TRANSCRIPTOME/fastqc/{sample}_R1_fastqc.zip"
+    params:
+        dir_out=dir_out + "/{sample}/TRANSCRIPTOME/fastqc/",
+    threads: config['cores_fastqc']
+    container: "docker://quay.io/biocontainers/fastqc:0.12.1--hdfd78af_0"
+    resources:
+        mem_mb=4000,
+        runtime=30
+    benchmark:      dir_out + "/{sample}/TRANSCRIPTOME/log/fastqc.bmk",
+    log:            dir_out + "/{sample}/TRANSCRIPTOME/log/fastqc.log",
+    shell:
+        """
+        fastqc -o {params.dir_out} -f fastq -q -t {threads} {input.fq1} 
+        """
+
+rule fastp: 
+    input:
+        fq1=lambda wildcards: READ1[wildcards.sample]
+    output:
+        clt_fq1=  dir_out + "/{sample}/TRANSCRIPTOME/fastp/{sample}_clt_R1.fastq.gz",
+        json=            dir_out + "/{sample}/TRANSCRIPTOME/fastp/{sample}.json",
+        html=            dir_out + "/{sample}/TRANSCRIPTOME/fastp/{sample}.html",
+    benchmark:      dir_out + "/{sample}/TRANSCRIPTOME/log/fastp.bmk",
+    log:            dir_out + "/{sample}/TRANSCRIPTOME/log/fastp.log",
+    threads: config['cores_fastp'] 
+    resources:
+        mem_mb=16000,
+        runtime=60
+    container: "docker://quay.io/biocontainers/fastp:0.24.2--heae3180_0"
+    shell: 
+         '''
+        fastp \
+            --in1 {input.fq1} \
+            --out1 {output.clt_fq1} \
+            --json {output.json} \
+            --html {output.html} \
+            --thread {threads} 
+        '''
 rule Star:
     input:
-        fq1=        dir_in + '/{sample}.R1.fq.gz',
-        fq2=        dir_in + '/{sample}.R2.fq.gz',
+        fq1= dir_out + "/{sample}/TRANSCRIPTOME/fastp/{sample}_clt_R1.fastq.gz"
     output:
-        bam=        temp(dir_out + "/{sample}/TRANSCRIPTOME/bam/{sample}.unsort.bam"),
-        junction=   dir_out + "/{sample}/TRANSCRIPTOME/bam/{sample}.star.junction",
-    benchmark:      dir_out + "/{sample}/TRANSCRIPTOME/log/star.bmk",
-    log:            dir_out + "/{sample}/TRANSCRIPTOME/bam/star.log",
+        bam=        temp(dir_out + "/{sample}/TRANSCRIPTOME/star/{sample}.unsort.bam"),
+        junction=   dir_out + "/{sample}/TRANSCRIPTOME/star/{sample}.star.junction",
+        out =       dir_out + "/{sample}/TRANSCRIPTOME/star/Log.final.out"
+    benchmark:      dir_out + "/{sample}/TRANSCRIPTOME/log/star.bmk"
+    log:            dir_out + "/{sample}/TRANSCRIPTOME/log/star.log"
     params:
         star_ref=       ref_star,
         rg=             "ID:{sample} PL:ILLUMINA PU:ILLUMINA LB:RNAseq SM:{sample}",
         dir_out=        dir_out + "/{sample}/TRANSCRIPTOME/star/",
         bam_tmp=        dir_out + "/{sample}/TRANSCRIPTOME/star/Aligned.out.bam",
         junction_tmp=   dir_out + "/{sample}/TRANSCRIPTOME/star/Chimeric.out.junction"
-    threads: cores_star
+    threads: config['cores_star']
+    resources:
+        mem_mb=64000,
+        runtime=24*60
+    container: "oras://community.wave.seqera.io/library/star:2.7.11b--84fcc19fdfab53a4"
     shell:
         '''
         STAR \
@@ -86,32 +135,36 @@ rule Star:
         --chimMultimapScoreRange 10 \
         --chimNonchimScoreDropMin 10 \
         --chimOutJunctionFormat 1 \
-        --peOverlapNbasesMin 12 \
-        --peOverlapMMp 0.1 \
         --outFileNamePrefix {params.dir_out} \
         --genomeDir {params.star_ref} \
         --genomeLoad NoSharedMemory \
-        --readFilesIn {input.fq1} {input.fq2} \
+        --readFilesIn {input.fq1} \
         --sjdbOverhang 100 &> {log}
 
         mv {params.bam_tmp} {output.bam}
         mv {params.junction_tmp} {output.junction}
-        rm -rf {params.dir_out}
         '''
 
 rule samtools_sort:
     input:
-        bam=        dir_out + "/{sample}/TRANSCRIPTOME/bam/{sample}.unsort.bam",
+        bam=        dir_out + "/{sample}/TRANSCRIPTOME/star/{sample}.unsort.bam",
     output:
         bam=        temp(dir_out + "/{sample}/TRANSCRIPTOME/bam/{sample}.sorted.bam"),
         bai=        temp(dir_out + "/{sample}/TRANSCRIPTOME/bam/{sample}.sorted.bam.bai"),
-    benchmark:      dir_out + "/{sample}/TRANSCRIPTOME/log/samtools_sort.bmk",
+    benchmark:      dir_out + "/{sample}/TRANSCRIPTOME/log/samtools_sort.bmk"
+    log:            dir_out + "/{sample}/TRANSCRIPTOME/log/samtools.log"
     params:
         dir=        dir_out + "/{sample}/TRANSCRIPTOME/bam/"
-    threads: cores_samtoolsSort
+    threads: config['cores_samtoolsSort']
+    resources:
+        mem_mb=16000,
+        runtime=60
+    container:
+       "oras://community.wave.seqera.io/library/samtools:1.21--84c9d77c3901e90b"
     shell:
         '''
-        samtools sort -m 1G -@ {threads} -O bam -T {params.dir} -o {output.bam} {input.bam}
+        mkdir -p $(dirname {params.dir})
+        samtools sort -m 1G -@ {threads} -O bam -T {params.dir} -o {output.bam} {input.bam} &> {log}
         samtools index {output.bam} {output.bai} 
         '''
 
@@ -127,6 +180,12 @@ rule MarkDup:
     benchmark:      dir_out + "/{sample}/TRANSCRIPTOME/log/markDup.bmk"
     params:
         bam_star=   dir_out + "/{sample}/TRANSCRIPTOME/star/{sample}.bam",
+    threads: config['cores_MarkDup']
+    resources:
+        mem_mb=32000,
+        runtime=24*60
+    container:
+        'oras://community.wave.seqera.io/library/gatk4_samtools:3eeb2d3509b22f94'
     shell:
         '''        
         gatk MarkDuplicates -I {input.bam} -O {output.bam} -M {output.metrics} &> {log}
@@ -143,6 +202,12 @@ rule HTSeq_count:
     benchmark:  dir_out + "/{sample}/TRANSCRIPTOME/log/HTSeq_count.bmk"
     params:
         gtf=    gtf
+    threads: config['cores_HTSeq']
+    resources:
+        mem_mb=16000,
+        runtime=8*60
+    container:
+        'oras://community.wave.seqera.io/library/htseq:2.0.5--be02af3405233d49'
     shell:
         '''
         htseq-count -m intersection-strict -f bam -r pos -s no -a 10 {input.bam} {params.gtf} 1> {output.HTSeq_count} 2> {log}
@@ -159,27 +224,15 @@ rule HTSeqDUX4:
     params:
         bed=    bed_DUX4,
         script= dir_script + "HTSeqDUX4patch.pl"
+    threads: config['cores_HTSeq']
+    resources:
+        mem_mb=16000,
+        runtime=8*60
+    container:
+        'docker://perl'
     shell:
         '''
         {params.script} -f {params.bed} -b {input.bam} -h {input.htseq} -o {output.HTSeq}
-        '''
-
-rule FusionCatcher:
-    input:
-        fq= lambda wildcards: expand(dir_in + '/{sample}.R{i}.fq.gz',i=[1,2],sample=wildcards.sample)
-    output:
-        dir=    directory(dir_out + "/{sample}/TRANSCRIPTOME/FusionCatcher")
-    log:        dir_out + "/{sample}/TRANSCRIPTOME/log/FusionCatcher.log"
-    benchmark:  dir_out + "/{sample}/TRANSCRIPTOME/log/FusionCatcher.bmk"
-    params:
-        ref=        ref_fusioncatcher,
-        dir_out=    dir_out + "/{sample}/TRANSCRIPTOME/FusionCatcher",
-        fq1=        dir_in + '/{sample}.R1.fq.gz',
-        fq2=        dir_in + '/{sample}.R2.fq.gz',
-    threads: cores_fusioncatcher
-    shell:
-        '''        
-        fusioncatcher.py -p {threads} -d {params.ref} -i {params.fq1},{params.fq2} -o {output.dir} &>{log}
         '''
 
 rule RNApeg:
@@ -195,7 +248,12 @@ rule RNApeg:
         ref2=    ref_RNApeg_flat,
         dir_out= dir_out + "/{sample}/TRANSCRIPTOME/RNApeg",
         dir_bam= dir_out + "/{sample}/TRANSCRIPTOME/bam",
-    threads: cores_RNApeg
+    threads: config['cores_RNApeg']
+    container:
+        'docker://ghcr.io/stjude/rnapeg:latest'
+    resources:
+        mem_mb=32000,
+        runtime=8*60
     shell:
         '''
         RNApeg.sh -b {input.bam} -f {params.ref1} -r {params.ref2} -O {params.dir_out}  &> {log}
@@ -212,7 +270,12 @@ rule SplitNCigarReads:
     benchmark:  dir_out + "/{sample}/TRANSCRIPTOME/log/SplitNCigarReads/{chr}.SplitNCigarReads.bmk"
     params:
         ref=    ref_fa,
-        chr=    "{chr}",
+        chr=    "{chr}", 
+    threads: config['cores_SplitNCigarReads']
+    container:'oras://community.wave.seqera.io/library/gatk4_samtools:3eeb2d3509b22f94'
+    resources:
+        mem_mb=32000,
+        runtime=8*60
     shell:
         '''
         gatk SplitNCigarReads -R {params.ref} -I {input.bam} --intervals {params.chr} -O {output.bam_split} &> {log}
@@ -229,6 +292,11 @@ rule HaplotypeCaller:
     params:
         ref=    ref_fa,
         chr=    "{chr}",
+    threads: config['cores_HaplotypeCaller']
+    container:'oras://community.wave.seqera.io/library/gatk4_samtools:3eeb2d3509b22f94'
+    resources:
+        mem_mb=32000,
+        runtime=24*60
     shell:
         '''
         gatk HaplotypeCaller --native-pair-hmm-threads {threads} \
@@ -251,6 +319,12 @@ rule HaplotypeCaller_merge:
         idx_prefix=         dir_out + "/{sample}/TRANSCRIPTOME/HaplotypeCaller/{sample}.*.HaplotypeCaller.vcf.idx",
         filename_list=      dir_out + "/{sample}/TRANSCRIPTOME/HaplotypeCaller/vcf.list",
         dir_HP=             dir_out + "/{sample}/TRANSCRIPTOME/HaplotypeCaller",
+    threads: config['cores_HaplotypeCaller_merge']
+    container:
+        'oras://community.wave.seqera.io/library/gatk4_samtools:3eeb2d3509b22f94'
+    resources:
+        mem_mb=32000,
+        runtime=24*60
     shell:
         '''
         ls {params.filename_prefix} > {params.filename_list}
@@ -276,20 +350,51 @@ rule RNAseqCNV:
         htseq_file=     "{sample}.DUX4patched.HTSeq",
         vcf_file=       "{sample}.HaplotypeCaller.vcf",
         script=         dir_script + "RNAseqCNV.R"
+    threads: config['cores_RNAseqCNV']
+    resources:
+        mem_mb=16000,
+        runtime=8*60
+    container:
+        'docker://honzik1/rnaseqcnv:0.0.4'
     shell:
         '''
         cat <(echo 'out_dir = "{params.outdir}"') <(echo 'count_dir = "{params.count_dir}"') <(echo 'snv_dir = "{params.snv_dir}"')  > {params.config_file}
         cat <(echo '{params.sample} {params.htseq_file} {params.vcf_file}') > {params.meta_file}
-        Rscript_GEP {params.script} {params.config_file} {params.meta_file} &> {log}
+        Rscript {params.script} {params.config_file} {params.meta_file} &> {log}
         '''
+
+rule cicero:
+    input:
+        bam=        dir_out + "/{sample}/TRANSCRIPTOME/bam/{sample}.bam",
+        bai=        dir_out + "/{sample}/TRANSCRIPTOME/bam/{sample}.bam.bai",
+        junctions=  dir_out + "/{sample}/TRANSCRIPTOME/RNApeg/{sample}.bam.junctions.tab.shifted.tab"
+    output:
+        fusions = dir_out + "/{sample}/TRANSCRIPTOME/cicero/CICERO_DATADIR/{sample}/{sample}.final_fusions.txt"
+    params:
+        genome="GRCh38_no_alt",
+        ref= ref_cicero,
+        out = dir_out + "/{sample}/TRANSCRIPTOME/cicero"
+    threads: config[ 'cores_cicero']
+    log:        dir_out + "/{sample}/TRANSCRIPTOME/log/cicero.log"
+    benchmark:  dir_out + "/{sample}/TRANSCRIPTOME/log/cicero.bmk"
+    resources:
+        mem_mb=16000,
+        runtime=48*60
+    container:  
+         'docker://ghcr.io/stjude/cicero:latest'
+    shell:
+        """
+        Cicero.sh -n {threads} -b {input.bam} -g {params.genome} -r {params.ref} -j {input.junctions} -s 2 -c 10 -o {params.out}
+        """
 
 rule Done:
     input:
         HTSeq_count=    dir_out + "/{sample}/TRANSCRIPTOME/HTSeq/{sample}.DUX4patched.HTSeq",
         vcf=            dir_out + "/{sample}/TRANSCRIPTOME/Mutation/{sample}.HaplotypeCaller.vcf",
         RNApeg=         dir_out + "/{sample}/TRANSCRIPTOME/log/RNApeg.bmk",
-        fusioncatcher=  dir_out + "/{sample}/TRANSCRIPTOME/log/FusionCatcher.bmk",
         RNAseqCNV=      dir_out + "/{sample}/TRANSCRIPTOME/log/RNAseqCNV.bmk",
+        fastqc= dir_out + "/{sample}/TRANSCRIPTOME/log/fastqc.bmk",
+        cicero=         dir_out + "/{sample}/TRANSCRIPTOME/log/cicero.bmk" 
     output:
         dir_out + "/{sample}/TRANSCRIPTOME/log/Done.txt"
     params:

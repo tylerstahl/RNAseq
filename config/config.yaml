@@ -1,0 +1,28 @@
+################################################################################################
+#Parameters #######################################################################################
+dir_script:         "/Full_path_to/RNAseq/scripts/"
+ref_fa:             "/Full_path_to/star_index/GCA_000001405.15_GRCh38_no_alt_plus_hs38d1_analysis_set.fna"
+gtf:                "/Full_path_to/star_index/Homo_sapiens.GRCh38.V102.withChr.gtf"
+bed_DUX4:           "/Full_path_to/DUX4patch/Homo_sapiens.GRCh38.V102.withChr.DUX4.bed"
+ref_star:           "/Full_path_to/star_index"
+ref_fusioncatcher:  "/Full_path_to/fusioncatcher/human_v102"
+ref_RNApeg_fa:      "/Full_path_to/star_index/GCA_000001405.15_GRCh38_no_alt_plus_hs38d1_analysis_set.fna"
+ref_RNApeg_flat:    "/Full_path_to/genome_anno/refFlat.txt"
+ref_cicero:         "/Full_path_to/cicero"
+multiqc_config:     "/Full_path_to/RNAseq/config/multiqc.yaml" 
+
+cores_star: 16
+cores_samtoolsSort: 8
+cores_fusioncatcher:  16
+cores_RNApeg: 16
+cores_cicero: 16
+cores_fastp: 8
+cores_fastqc: 8
+
+## Process without multi-threading. Update GATK Mark duplciates tools allow for multi-threading with spark 
+cores_MarkDup: 1 
+cores_HTSeq: 1
+cores_HaplotypeCaller_merge: 1
+cores_SplitNCigarReads: 1
+cores_HaplotypeCaller: 1
+cores_RNAseqCNV: 1
